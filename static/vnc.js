@@ -20,7 +20,7 @@ const passwordInput = document.getElementById('vnc-password');
 // Either can add ?devicename=... to label the page (else the configured name
 // or the host), and ?username=...&password=... to sign in automatically.
 const params = new URLSearchParams(location.search);
-// Embedded monitoring tiles should never send input or steal keyboard focus.
+// Embedded tiles start in view-only mode on every connection.
 const monitor = params.get('monitor') === '1';
 if (monitor) {
   cadBtn.hidden = true;
@@ -41,6 +41,7 @@ const name = deviceName || pathName || params.get('host');
 document.title = `Entangle - ${name}`;
 
 let rfb = null;
+let connected = false;
 
 // Credentials, if given, come from the URL (username only matters for
 // macOS) or, from the devices page's form, via sessionStorage -- which keeps
@@ -101,6 +102,23 @@ if (loginKey) {
   });
 }
 
+// The dashboard shares our hostname and protocol but can run on a different port.
+if (monitor && window.parent !== window) {
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.origin === 'null' || !rfb || !connected) return;
+    const sender = new URL(event.origin);
+    if (sender.hostname !== location.hostname || sender.protocol !== location.protocol) return;
+    if (!['entangle-control-start', 'entangle-control-stop'].includes(event.data)) return;
+    const enabled = event.data === 'entangle-control-start';
+    rfb.viewOnly = !enabled;
+    rfb.focusOnClick = enabled;
+    cadBtn.hidden = cadBtn.disabled = !enabled;
+    if (enabled) rfb.focus();
+    else rfb.blur();
+    window.parent.postMessage(enabled ? 'entangle-control-active' : 'entangle-control-stopped', event.origin);
+  });
+}
+
 function setStatus(text, isError = false) {
   statusEl.textContent = text;
   statusEl.style.color = isError ? '#e88' : '';
@@ -120,6 +138,7 @@ function connect() {
   rfb.background = '#111';
 
   rfb.addEventListener('connect', () => {
+    connected = true;
     if (pendingLogin) {
       try { sessionStorage.setItem(loginKey, JSON.stringify(pendingLogin)); }
       catch { /* storage unavailable: continue without saving */ }
@@ -163,7 +182,11 @@ function connect() {
   });
 
   rfb.addEventListener('disconnect', (e) => {
-    if (monitor) window.parent.postMessage('entangle-monitor-offline', '*');
+    connected = false;
+    if (monitor) {
+      cadBtn.hidden = true;
+      window.parent.postMessage('entangle-monitor-offline', '*');
+    }
     pendingLogin = null;
     statusEl.hidden = false;
     cadBtn.disabled = true;
@@ -193,7 +216,7 @@ loginForm.addEventListener('submit', (e) => {
 cadBtn.addEventListener('click', () => {
   if (rfb) {
     rfb.sendCtrlAltDel();
-    if (!monitor) rfb.focus();
+    rfb.focus();
   }
 });
 
