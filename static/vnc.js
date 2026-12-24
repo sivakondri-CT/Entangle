@@ -20,6 +20,12 @@ const passwordInput = document.getElementById('vnc-password');
 // Either can add ?devicename=... to label the page (else the configured name
 // or the host), and ?username=...&password=... to sign in automatically.
 const params = new URLSearchParams(location.search);
+// Embedded monitoring tiles should never send input or steal keyboard focus.
+const monitor = params.get('monitor') === '1';
+if (monitor) {
+  cadBtn.hidden = true;
+  document.getElementById('vnc-back-link').hidden = true;
+}
 const pathName = decodeURIComponent(location.pathname.split('/')[2] || '');
 const wsBase = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
 let wsUrl;
@@ -43,7 +49,7 @@ let rfb = null;
 // history still records the URL as it was opened, though.
 let urlCredentials = null;
 try {
-  const handedOver = sessionStorage.getItem(PENDING_CREDENTIALS_KEY);
+  const handedOver = !monitor && sessionStorage.getItem(PENDING_CREDENTIALS_KEY);
   if (handedOver) {
     sessionStorage.removeItem(PENDING_CREDENTIALS_KEY);
     urlCredentials = JSON.parse(handedOver);
@@ -59,6 +65,42 @@ if (params.has('username') || params.has('password')) {
   history.replaceState(null, '', location.pathname + (query ? `?${query}` : '') + location.hash);
 }
 
+// Only direct monitoring tiles have a stable target address. Never send
+// credentials to the embedding page, even when it requests a reset.
+const remember = document.getElementById('remember-login');
+const rememberLabel = document.getElementById('remember-label');
+const loginKey = monitor && !pathName ? 'entangle.monitor.' + JSON.stringify([
+  params.get('host'), params.get('port') || '5900', deviceName
+]) : null;
+let pendingLogin = null;
+
+function savedLogin() {
+  if (!loginKey) return null;
+  try {
+    const login = JSON.parse(sessionStorage.getItem(loginKey));
+    return login && typeof login.password === 'string' ? login : null;
+  } catch { return null; }
+}
+
+function forgetLogin() {
+  pendingLogin = null;
+  remember.checked = false;
+  if (!loginKey) return;
+  try { sessionStorage.removeItem(loginKey); }
+  catch { return; }
+  window.parent.postMessage('entangle-monitor-forgotten', '*');
+}
+
+if (loginKey) {
+  try {
+    sessionStorage.getItem(loginKey);
+    rememberLabel.hidden = false;
+  } catch { /* storage blocked: offer normal sign-in only */ }
+  window.addEventListener('message', event => {
+    if (event.source === window.parent && event.data === 'entangle-forget-login') forgetLogin();
+  });
+}
+
 function setStatus(text, isError = false) {
   statusEl.textContent = text;
   statusEl.style.color = isError ? '#e88' : '';
@@ -68,15 +110,28 @@ function connect() {
   reconnectBtn.hidden = true;
   setStatus(`Connecting to ${name}...`);
 
-  rfb = new RFB(screenEl, wsUrl, { shared: true, credentials: urlCredentials || {} });
+  rfb = new RFB(screenEl, wsUrl, { shared: true, credentials: urlCredentials || savedLogin() || {} });
   rfb.scaleViewport = true;
+  if (monitor) {
+    rfb.viewOnly = true;
+    rfb.focusOnClick = false;
+    window.parent.postMessage('entangle-monitor-ready', '*');
+  }
   rfb.background = '#111';
 
   rfb.addEventListener('connect', () => {
+    if (pendingLogin) {
+      try { sessionStorage.setItem(loginKey, JSON.stringify(pendingLogin)); }
+      catch { /* storage unavailable: continue without saving */ }
+      pendingLogin = null;
+    }
+    if (savedLogin()) window.parent.postMessage('entangle-monitor-saved', '*');
+    if (monitor) window.parent.postMessage('entangle-monitor-live', '*');
     loginForm.hidden = true;
-    cadBtn.disabled = false;
+    cadBtn.disabled = monitor;
     setStatus(name);
-    rfb.focus();
+    statusEl.hidden = monitor;
+    if (!monitor) rfb.focus();
   });
 
   rfb.addEventListener('desktopname', (e) => {
@@ -86,6 +141,7 @@ function connect() {
   });
 
   rfb.addEventListener('credentialsrequired', (e) => {
+    if (monitor) window.parent.postMessage('entangle-monitor-login', '*');
     const types = e.detail.types;
     usernameInput.hidden = !types.includes('username');
     // URL gave only some of what's needed (e.g. password without username).
@@ -95,10 +151,11 @@ function connect() {
     loginTitle.textContent = `Sign in to ${name}`;
     loginForm.hidden = false;
     setStatus('Waiting for credentials...');
-    (usernameInput.hidden ? passwordInput : usernameInput).focus();
+    if (!monitor) (usernameInput.hidden ? passwordInput : usernameInput).focus();
   });
 
   rfb.addEventListener('securityfailure', (e) => {
+    forgetLogin();
     // Wrong URL credentials: don't retry them on Reconnect, ask instead.
     urlCredentials = null;
     const reason = e.detail.reason ? `: ${e.detail.reason}` : '';
@@ -106,6 +163,9 @@ function connect() {
   });
 
   rfb.addEventListener('disconnect', (e) => {
+    if (monitor) window.parent.postMessage('entangle-monitor-offline', '*');
+    pendingLogin = null;
+    statusEl.hidden = false;
     cadBtn.disabled = true;
     loginForm.hidden = true;
     reconnectBtn.hidden = false;
@@ -125,13 +185,15 @@ loginForm.addEventListener('submit', (e) => {
   passwordInput.value = '';
   loginForm.hidden = true;
   setStatus('Authenticating...');
+  if (loginKey && remember.checked) pendingLogin = { ...creds };
+  else if (loginKey) forgetLogin();
   rfb.sendCredentials(creds);
 });
 
 cadBtn.addEventListener('click', () => {
   if (rfb) {
     rfb.sendCtrlAltDel();
-    rfb.focus();
+    if (!monitor) rfb.focus();
   }
 });
 

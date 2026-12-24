@@ -285,3 +285,12 @@ body.devices-page .section-header h1.section-heading {
   border-color: #3a6a3a;
   color: #eee;
 }
+
+#remember-label { font-size: 13px; color: #ddd; cursor: pointer; }
+#remember-login { vertical-align: middle; margin: 0 5px 0 0; }
+#vnc-login { max-height: calc(100% - 12px); overflow: auto; box-sizing: border-box; }
+#vnc-login h2 { overflow-wrap: anywhere; }
+@media (max-height: 280px) {
+  #vnc-login { gap: 5px; padding: 8px; }
+  #vnc-login input, #vnc-login button { padding: 5px; }
+}
